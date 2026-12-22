@@ -82,7 +82,7 @@ export async function run(): Promise<number> {
   const paperA = mk('pA', ['Paper A'], null); mk('pA1', ['Preamble'], 'pA');
   const paperB = mk('pB', ['Paper B'], null); mk('pB1', ['Intro'], 'pB'); mk('pB2', ['End'], 'pB');
   const paperC = mk('pC', ['Paper C'], null); mk('pC1', ['Preamble'], 'pC'); mk('pC2', ['Intro'], 'pC');
-  const paperD = mk('pD', ['Paper D'], null); mk('pD1', ['Preamble'], 'pD'); mk('pD1a', ['Size'], 'pD1'); mk('pDbody', ['body'], 'pD'); mk('pD2', ['End'], 'pD');
+  const paperD = mk('pD', ['Paper D'], null); mk('pD1', ['Preamble'], 'pD'); mk('pD1a', ['Size'], 'pD1', { isPowerupProperty: async () => true }); mk('pDbody', ['body'], 'pD'); mk('pD2', ['End'], 'pD');
   const paperE = mk('pE', ['Paper E'], null); mk('pE1', ['Preamble'], 'pE'); mk('pE2', ['End'], 'pE'); // adjacent: nothing between
   await expectCode('structure: only a Preamble child → NOT_A_PAPER', () => runRem2TexConversion(plugin, { parentRem: paperA }), 'NOT_A_PAPER', (e) => /no child titled "End"/.test(e.whatHappened));
   await expectCode('structure: no Preamble child at all → NOT_A_PAPER', () => runRem2TexConversion(plugin, { parentRem: paperB }), 'NOT_A_PAPER', (e) => /no child titled "Preamble"/.test(e.whatHappened));

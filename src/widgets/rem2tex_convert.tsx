@@ -153,12 +153,15 @@ function Rem2TexConvertPopup() {
 
   const errors = preview?.issues.filter((i) => i.severity === 'error') ?? [];
   const warnings = preview?.issues.filter((i) => i.severity === 'warning') ?? [];
-  const pinRows = preview?.pinRows ?? [];
+  // With an error nothing can be exported or converted, and when no paper was found no pin was even read:
+  // the popup then shows the reason and neither offers pins nor says anything about them (2026-12-23).
+  const blocked = !!preview?.blocked;
+  const pinRows = blocked ? [] : preview?.pinRows ?? [];
   // Pins, not rems: one rem can hold several (2026-11-25).
   const pinCount = pinRows.reduce((sum, row) => sum + row.pins, 0);
-  // `!preview?.blocked` alone is TRUE while the preview is still loading, which left the button
-  // enabled and clicking it silently did nothing (`convert` returns early without a preview).
-  const canExport = !busy && !!preview && !preview.blocked;
+  // `!blocked` alone is TRUE while the preview is still loading, which left the button enabled and
+  // clicking it silently did nothing (`convert` returns early without a preview).
+  const canExport = !busy && !!preview && !blocked;
 
   return (
     <div className="fixed inset-0 flex flex-col gap-3 p-5 overflow-hidden rn-clr-background-primary rn-clr-content-primary">
@@ -166,8 +169,12 @@ function Rem2TexConvertPopup() {
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold">{request ? TITLES[request.kind] : 'Rem2Tex'}</h1>
           <p className="text-sm rn-clr-content-secondary">
-            {preview?.targetTitle ? `“${preview.targetTitle}” — ` : ''}
-            review what would change below, then press Export. Nothing is written until you do.
+            {[
+              preview?.targetTitle && `“${preview.targetTitle}”`,
+              !blocked && 'review what would change below, then press Export. Nothing is written until you do.',
+            ]
+              .filter(Boolean)
+              .join(' — ')}
           </p>
         </div>
         <button
@@ -304,10 +311,10 @@ function Rem2TexConvertPopup() {
         </div>
       )}
 
-      <div className="flex-1 min-h-0 overflow-auto rounded-md rn-clr-background-secondary p-3">
+      <div className={`flex-1 min-h-0 overflow-auto rounded-md p-3 ${blocked ? '' : 'rn-clr-background-secondary'}`}>
         {!preview ? (
           <span className="text-sm rn-clr-content-tertiary">Reading the outline…</span>
-        ) : (
+        ) : blocked ? null : (
           <div className="flex flex-col gap-4">
             <div>
               <button
@@ -326,9 +333,8 @@ function Rem2TexConvertPopup() {
               </button>
               {showPins &&
                 (pinRows.length === 0 ? (
-                  <span className="text-sm rn-clr-content-tertiary">
-                    Every Zotero pin here already has its citekey written beside it.
-                  </span>
+                  // Worded to be right for a paper without any Zotero pin, too.
+                  <span className="text-sm rn-clr-content-tertiary">No pins here need converting.</span>
                 ) : (
                   <div className="flex flex-col gap-2 py-1">
                     {pinRows.map((row: Rem2TexPinRow) => (

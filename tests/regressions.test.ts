@@ -22,13 +22,13 @@ export async function run(): Promise<number> {
     ['\\usepackage{amsmath}', '\\begin{document}', '% REM2TEX: plain-text rem under Preamble not exported (code blocks take precedence): \\documentclass{article}', '', 'Hello \\& welcome', '', '\\end{document}'].join('\n'));
 
   // (b) image rem whose figure child is plain text → figure emitted, no warning box
-  // (c) code block with a stray bare-string 'latex' artefact line stays a code block (not escaped)
+  // (c) a code block written by a plugin is not escaped
   const para = mk('para', ['P'], null);
   mk('img', [{ i: 'i', url: 'x.png' }], 'para');
   mk('img1', ['\\begin{figure}\\includegraphics{x}\\end{figure}'], 'img');
-  mk('cb', [code('\\newcommand{\\R}{\\mathbb{R}} % reals'), '\nlatex'], 'para');
+  mk('cb', [code('\\newcommand{\\R}{\\mathbb{R}} % reals')], 'para');
   await runParagraphToTexConversion(plugin, { paragraphRem: para });
-  t.equal('(b)+(c) plain-text figure child accepted; stray latex artefact does not flip a code block into prose', captured.latex,
+  t.equal('(b)+(c) plain-text figure child accepted; a code block is exported as typed', captured.latex,
     ['P', '', '\\begin{figure}\\includegraphics{x}\\end{figure}', '', '\\newcommand{\\R}{\\mathbb{R}} % reals'].join('\n'));
 
   // (d) Zotero item whose title is only a pin → key from the pinned rem's text, not rem_<id>

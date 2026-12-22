@@ -611,6 +611,15 @@ export async function run(): Promise<number> {
     const last = paperKb([['p1', ['A plain paragraph.']], ['t1', ['check the deleted source ', dead()], todo]]);
     await runRem2TexConversion(last.plugin, { parentRem: last.rems['paper'] });
     t.check('r2-11 …even when nothing follows it', /check the deleted source/.test(warning(last.captured.log)), last.captured.log);
+    // The todo right under a plain bullet has its own branch, which was missed then (2026-12-22).
+    for (const followed of [true, false]) {
+      const under = paperKb([['p1', ['A plain paragraph.']]]);
+      under.mk('t1', ['check the deleted source ', dead()], 'p1', todo);
+      if (followed) under.mk('p2', ['Another plain paragraph.'], 'p1');
+      await runRem2TexConversion(under.plugin, { parentRem: under.rems['paper'] });
+      t.check(`r2-11 …and for a todo under a plain bullet, ${followed ? 'with another bullet after it' : 'as the last bullet'}`,
+        /check the deleted source/.test(warning(under.captured.log)), under.captured.log);
+    }
   }
 
   // ------------------------------------------------- r2-12 and r2-02: which headings take a generated label

@@ -440,5 +440,45 @@ export async function run(): Promise<number> {
   ];
   for (const [name, key, expected] of EXPECTED) t.equal(`DOI: ${name}`, printed(key) ?? '(no entry)', expected);
 
+  // ---------------------------------------------------------------- another plugin's properties on a work
+  // Without Remzot's powerup a property is found by its row. A row that names another property was judged
+  // by its value, so a plugin's `Priority: 50` became the work's title (2026-12-22).
+  const kb7 = createFakeKb();
+  kb7.mk('z', ['Zotero'], null);
+  kb7.mk('items', ['Items'], 'z');
+  kb7.mk('cites', ['Works:'], null);
+  kb7.mk('site', ['A Site'], null).props.b = { URL: ['https://example.org/cover'] };
+  kb7.mk('page', ['A Page'], null).props.b = { URL: ['https://example.org/page'] };
+  const work = (key: string, rows: Array<[string, any[]]>, powerup?: Record<string, any[]>) => {
+    const doc = kb7.mk(key, [key], 'items', powerup ? {} : { getPowerupPropertyAsRichText: async () => { throw new Error('Cannot find powerup'); } });
+    if (powerup) doc.props[ZOTERO_ITEM_POWERUP] = powerup;
+    rows.forEach(([name, value], i) => {
+      if (name && !kb7.rems[`slot-${name}`]) kb7.mk(`slot-${name}`, [name], null, { isPowerupSlot: async () => true });
+      kb7.mk(`${key}-${i}`, name ? [ref(`slot-${name}`)] : [], key, { isPowerupProperty: async () => true }).backText = value;
+    });
+    kb7.mk(`c-${key}`, [`\\cite{${key}}`], 'cites');
+  };
+  const OTHERS: Array<[string, any[]]> = [
+    ['Priority', ['50']],
+    ['Rotation', ['Default']],
+    ['Cover', [ref('site')]],
+    ['Homepage', ['https://example.org/home']],
+  ];
+  work('others2020', [...OTHERS, ['Title', ['On others']], ['Link(s)', [ref('page')]]]);
+  work('untitled2021', [...OTHERS, ['Link(s)', [ref('page')]]]);
+  work('nothing2022', OTHERS);
+  work('powerup2023', OTHERS, { publication: ['A Journal'] });
+  // Some RemNote builds hand out these rows without a name.
+  work('nameless2024', [['', ['50']], ['', ['On nameless rows']], ['', ['Default']], ['', [ref('page')]]]);
+  work('mixed2025', [['', ['An unnamed row with a longer text']], ['Title', ['On mixed']]]);
+  await runSelectionToTexConversion(kb7.plugin, { selectedRemIds: ['cites'] });
+  const entry = (n: number) => kb7.captured.latex.split('\n').find((line) => line.startsWith(`[${n}] `) && !line.includes('Works'))?.slice(4) ?? '(no entry)';
+  t.equal('another plugin’s properties are not the title or the link', entry(1), '"On others". url: https://example.org/page.');
+  t.equal('…not even when the work has no title', entry(2), 'url: https://example.org/page.');
+  t.check('…or has nothing of its own, which is reported', /^nothing2022\. \[Rem2Tex: no metadata/.test(entry(3)), entry(3));
+  t.equal('…or when Remzot’s powerup reads the rest', entry(4), 'In: A Journal.');
+  t.equal('among rows without a name, the longest text is the title', entry(5), '"On nameless rows". url: https://example.org/page.');
+  t.equal('…but a row named Title wins', entry(6), '"On mixed".');
+
   return t.failures();
 }

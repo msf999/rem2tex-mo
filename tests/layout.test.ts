@@ -86,7 +86,7 @@ export async function run(): Promise<number> {
   // 4. phase B failure: written as a Log-only export, not thrown
   const p5 = mk('p5', ['Paper 5'], null);
   mk('p5pre', ['Preamble'], 'p5');
-  mk('p5preSize', ['Size'], 'p5pre');
+  mk('p5preSize', ['Size'], 'p5pre', { isPowerupProperty: async () => true });
   mk('p5body', ['body'], 'p5');
   mk('p5end', ['End'], 'p5');
   mk('p5end1', [code('E')], 'p5end');

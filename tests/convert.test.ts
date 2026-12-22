@@ -228,7 +228,14 @@ export async function run(): Promise<number> {
 
     // The record holds the before-text, which contains pins — and must itself be out of scope.
     const record = Object.values(rems).find((r: any) => /^Rem2Tex rewrite /.test(String(r.text?.[0] ?? '')));
-    t.check('the record rem exists under the Rem2Tex folder', !!record);
+    t.check('the record rem exists under the Rem2Tex folder', !!record && rems[record.parent]?.text[0] === 'Rem2Tex');
+    const blocks: any[] = Object.values(rems).filter((r: any) => r.parent === record?._id);
+    t.equal(
+      'holding every changed rem, before and after',
+      JSON.stringify(JSON.parse(blocks[0]?.text?.[0]?.text ?? 'null')),
+      JSON.stringify(plan.rows.map(({ remId, title: name, path, before, after }) => ({ remId, title: name, path, before, after })))
+    );
+    t.check('and folded, like the Log: it runs to hundreds of lines', blocks.length === 1 && record?.collapsed === true);
     const replan = await planCitekeyRewrite(plugin, [rems['paper']], bodyContext());
     t.check('and a later plan never rewrites the record itself', replan.rows.length === 0, JSON.stringify(replan.rows.map((r) => r.remId)));
   }

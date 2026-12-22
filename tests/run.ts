@@ -15,10 +15,11 @@ import * as convert from './convert.test';
 import * as crossrefs from './crossrefs.test';
 import * as adversarial from './adversarial.test';
 import * as codeblocks from './codeblocks.test';
+import * as labels from './labels.test';
 
 (async () => {
   let failures = 0;
-  for (const s of [pins, comments, layout, regressions, ignore, bibliography, citekeys, convert, crossrefs, adversarial, codeblocks]) {
+  for (const s of [pins, comments, layout, regressions, ignore, bibliography, citekeys, convert, crossrefs, adversarial, codeblocks, labels]) {
     failures += await s.run();
   }
   console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);

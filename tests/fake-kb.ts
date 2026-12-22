@@ -50,9 +50,9 @@ export function createFakeKb() {
         if (!r.powerups.includes(code)) r.powerups.push(code);
         r.props[code] = { ...(r.props[code] ?? {}), [slot]: value };
       },
-      /** Records `collapse()` so a test can assert the Log is folded away. */
+      /** Folded away or not. As in RemNote, `collapse()` without a context resolves and does nothing. */
       collapsed: false,
-      collapse: async () => { r.collapsed = true; },
+      collapse: async (context?: any) => { if (context) r.collapsed = true; },
       expand: async () => { r.collapsed = false; },
       isPowerupProperty: async () => false,
       isPowerupPropertyListItem: async () => false,

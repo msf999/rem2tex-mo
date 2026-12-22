@@ -125,9 +125,9 @@ while drafting you cannot see *which* paper you cited without clicking. Rem2Tex 
 into the rem for you and **keep the pin**, so you get both: the key is readable in the outline, and
 the pin still takes you to the exact passage you took the claim from.
 
-Every preview lists the pins it can convert, with the before and after text. Leave **Convert N pins
-to citekeys** ticked — it is ticked by default whenever there is at least one — and they are written
-when you press Convert.
+The preview lists the pins it can convert, each with the text around it and the citekey it gets. Leave
+**Convert N pins to citekeys** ticked — it is ticked by default whenever there is at least one — and
+they are written when you press Convert.
 
 ```
 before    This matters ⟨pin⟩.
@@ -172,10 +172,10 @@ that point anywhere other than a Zotero item (those are navigation, and they sta
 pin already has its citekey beside it is left alone, so running the command twice changes nothing the
 second time.
 
-Every converted rem is recorded under **`Rem2Tex rewrite <timestamp>`**, holding each rem's id and its
-text before and after — so you can see exactly what changed, and put it back by hand if you want to.
-If you edit one of the listed rems between opening the preview and pressing Convert, that rem is
-skipped rather than overwritten.
+Every converted rem is recorded under **`Rem2Tex rewrite <timestamp>`**, folded like the `Log`: its id
+and its text before and after — so you can see exactly what changed, and put it back by hand if you
+want to. If you edit one of the listed rems between opening the preview and pressing Convert, that rem
+is skipped rather than overwritten.
 
 ---
 
@@ -328,11 +328,11 @@ happened to, then whatever content was left out, then where that rem lives:
 
 The preview shows the same warnings the same way, at the top, before you export.
 
-Problems found before a paper is located are shown **in the preview**, at the top, rather than
-toasted: no focused rem, or the focused rem and its parent are both not papers — it says what is
-missing on each (no `Preamble`, no `End` after it, or nothing between them) and leaves the Convert
-button disabled. An empty `Preamble`/`End` block, or a failure part-way through the conversion, still writes an
-export rem with the log in it.
+Whatever stops an export is shown **in the preview**, at the top, rather than toasted: no focused rem;
+a focused rem that is not a paper and whose parent is not one either — it says what is missing on each
+(no `Preamble`, no `End` after it, or nothing between them); an empty `Preamble`/`End` block; or
+nothing to export. The export button is then off and no pins are listed. A failure part-way through
+the conversion itself still writes an export rem with the log in it.
 
 ## Details worth knowing
 

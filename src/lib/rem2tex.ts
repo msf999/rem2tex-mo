@@ -354,34 +354,6 @@ export type Rem2TexParagraphRunOptions = {
   paragraphRem?: Rem;
 };
 
-function isFormattingMetadataLabel(value: string): boolean {
-  const normalized = value.trim();
-  if (normalized === 'Size' || /^H[1-6]$/.test(normalized)) return true;
-
-  // Common RemNote code block UI metadata keys that should never
-  // appear in exported TeX output.
-  return normalized === 'BoundHeight' || normalized === 'Language';
-}
-
-function isCodeMetadataArtifactLine(value: string): boolean {
-  const normalized = value.trim();
-  if (!normalized) return false;
-
-  if (isFormattingMetadataLabel(normalized)) return true;
-
-  const lower = normalized.toLowerCase();
-  // Common trailing artifacts seen in RemNote code rich-text payloads.
-  return lower === 'true' || lower === 'false' || lower === 'latex' || lower === 'language';
-}
-
-function stripTrailingCodeMetadataArtifacts(text: string): string {
-  const lines = text.split('\n');
-  while (lines.length > 0 && isCodeMetadataArtifactLine(lines[lines.length - 1])) {
-    lines.pop();
-  }
-  return lines.join('\n').trim();
-}
-
 function wrapRemnoteMath(text: string, preferDisplay = false): string {
   const trimmed = text.trim();
   if (!trimmed) return '';
@@ -823,37 +795,12 @@ function buildDiagnosticRemTextPreview(element: unknown, depth = 0): string {
   if (typeof entry.text === 'string') {
     const isPlainTextNode = entry.i === 'm' || entry.i === undefined;
     if (!isPlainTextNode) return '';
-    if (isFormattingMetadataLabel(entry.text)) return '';
     return entry.text;
   }
   if (entry.textOfDeletedRem !== undefined) {
     return buildDiagnosticRemTextPreview(entry.textOfDeletedRem, depth + 1);
   }
   return '';
-}
-
-function isPinOnlyDiagnosticPreview(value: string): boolean {
-  const normalized = value.trim();
-  return /^(\u27e8pin\u27e9|<pin>|\u2039pin\u203a)$/i.test(normalized);
-}
-
-async function isTodoHeadingMetadataChild(plugin: RNPlugin, rem: Rem): Promise<boolean> {
-  const childHeadingStyle = await rem.getFontSize();
-  if (childHeadingStyle !== undefined) return false;
-  const children = await rem.getChildrenRem();
-  if (children.length > 0) return false;
-  const preview = sanitizeDiagnosticExcerpt(buildDiagnosticRemTextPreview(rem.text));
-  if (!isPinOnlyDiagnosticPreview(preview)) return false;
-  // A pin to a Zotero item — live, or deleted with its breadcrumb — is a CITATION the author put
-  // there, not the Status child. Mistaken for it, the citation was dropped from the export, and the
-  // citekey rewrite then made it reappear (2026-11-25, r2-01).
-  for (const element of Array.isArray(rem.text) ? rem.text : []) {
-    const entry = (element ?? {}) as Record<string, unknown>;
-    if (entry.i !== 'q' || typeof entry._id !== 'string') continue;
-    const target = await plugin.rem.findOne(entry._id);
-    if (target ? await findZoteroItemDoc(plugin, target) : deletedReferenceTarget(entry).citekey) return false;
-  }
-  return true;
 }
 
 function isCodeTextElement(entry: Record<string, unknown>): boolean {
@@ -873,11 +820,6 @@ async function isEditorCodeBlock(rem: Rem): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** Text of a reference that is RemNote bookkeeping (powerup slot names), never author content. */
-function isBookkeepingReferenceText(text: string): boolean {
-  return isFormattingMetadataLabel(text) || text.trim() === 'Status';
 }
 
 function toLatexCitation(referenceText: string): string {
@@ -1167,6 +1109,25 @@ async function isBookkeepingRem(rem: Rem): Promise<boolean> {
   }
 }
 
+/**
+ * The row under a rem that holds one of its properties: a plugin's (`Priority: 50`), which RemNote
+ * flags, or that of a tag of the author's own (`Status: Draft`), which it doesn't. Either row's text is
+ * one reference, to the property it sets, and its value is in `backText` (measured live, 2026-12-22).
+ * RemNote's built-in properties (a heading's size, a todo's status, a code block's language) no longer
+ * have a row; one left over from before points at a slot that is still flagged.
+ *
+ * Until 2026-12-22 the words were tested as well: any text that was exactly `Size`, `H1`–`H6`,
+ * `Language` or `BoundHeight` was dropped, so the author's own bullet or heading "H2" was lost.
+ */
+async function isPropertyRow(plugin: RNPlugin, rem: Rem): Promise<boolean> {
+  if (await isBookkeepingRem(rem)) return true;
+  const [only, ...more] = Array.isArray(rem.text) ? (rem.text as unknown[]) : [];
+  const propertyId = more.length === 0 ? (only as { _id?: unknown } | undefined)?._id : undefined;
+  if (typeof propertyId !== 'string') return false;
+  const property = await plugin.rem.findOne(propertyId);
+  return property !== undefined && (await isBookkeepingRem(property));
+}
+
 function flattenRawTitleText(element: unknown, depth = 0): string {
   if (depth > 8 || element === null || element === undefined) return '';
   if (typeof element === 'string') return element;
@@ -1292,11 +1253,10 @@ async function flattenRichTextElement(
     //    cost 64,472 findOne calls and a 122,040-character line).
     const expansion = options.expansion ?? { expanded: new Set<string>() };
     if (expansion.expanded.has(entry._id)) {
-      const ownWords = ownVisibleText(linkedRem.text).trim();
-      return isBookkeepingReferenceText(ownWords) ? '' : ownWords;
+      return ownVisibleText(linkedRem.text).trim();
     }
     expansion.expanded.add(entry._id);
-    const linkedText = (
+    return (
       await flattenRichTextElement(
         plugin,
         linkedRem.text,
@@ -1305,10 +1265,6 @@ async function flattenRichTextElement(
         depth + 1
       )
     ).trim();
-    if (isBookkeepingReferenceText(linkedText)) {
-      return '';
-    }
-    return linkedText;
   }
 
   if (typeof entry.text === 'string') {
@@ -1564,9 +1520,6 @@ export async function richTextToString(
   if (/^query:/i.test(trimmed)) {
     return '';
   }
-  if (isFormattingMetadataLabel(trimmed)) {
-    return '';
-  }
   // Code is the author's literal LaTeX: references inside it contribute nothing in code-only mode, so
   // every `\cite` in it was typed, and merging or dropping one would change what was written (two
   // paragraphs ending and starting with a citation became one, 2026-11-24).
@@ -1642,8 +1595,8 @@ async function getBoundaryBlock(
   const plainLines: string[] = [];
 
   const collectDescendantText = async (rem: Rem): Promise<void> => {
-    // Powerup bookkeeping rems (a heading's Size, a todo's Status) are never boundary content.
-    if (await isBookkeepingRem(rem)) return;
+    // The row of a property (a plugin's, or a tag's of the author) is never boundary content.
+    if (await isPropertyRow(plugin, rem)) return;
     if (await isIgnoredRem(plugin, rem, context)) return;
     // Nor is Rem2Tex's own output: a paragraph export left under Preamble would otherwise fold a
     // second \documentclass / \begin{document} into the boundary block.
@@ -1705,15 +1658,10 @@ async function getBoundaryBlock(
       ? plainLines
           .flatMap((line) => line.split(TEX_LINE_BREAK))
           .map((line) => line.trim())
-          .filter((line) => line.length > 0 && !isCodeMetadataArtifactLine(line))
+          .filter((line) => line.length > 0)
       : [];
-  const blockText = stripTrailingCodeMetadataArtifacts(selectedLines.join('\n').trim());
-  let normalizedBlockText = blockText
-    .split('\n')
-    .filter((line) => !isFormattingMetadataLabel(line))
-    .join('\n')
-    .trim();
-  if (normalizedBlockText && droppedPlainLines.length > 0) {
+  let blockText = selectedLines.join('\n').trim();
+  if (blockText && droppedPlainLines.length > 0) {
     for (const line of droppedPlainLines) {
       context.log?.warn({
         reason: `A plain-text rem under ${label} was not exported, because ${label} also has a code block and code takes precedence. It was appended as a % REM2TEX comment instead.`,
@@ -1726,21 +1674,21 @@ async function getBoundaryBlock(
       (line) =>
         `% REM2TEX: plain-text rem under ${label} not exported (code blocks take precedence): ${line.slice(0, 200)}`
     );
-    normalizedBlockText = `${normalizedBlockText}\n${notes.join('\n')}`;
+    blockText = `${blockText}\n${notes.join('\n')}`;
   }
-  if (!normalizedBlockText) {
+  if (!blockText) {
     throw new Rem2TexConversionError({
       code: 'EMPTY_BOUNDARY_BLOCK',
       headline: `The "${label}" block is empty`,
       whatHappened: `${label} is empty. Add a code block underneath it.`,
       hints: [
         `Put the LaTeX for "${label}" in a code block rem nested under the "${label}" rem (plain text works as a fallback).`,
-        'Only code-block text is used when any exists; make sure the block is not just RemNote metadata lines.',
+        'Only code-block text is used when any exists.',
       ],
     });
   }
 
-  return normalizedBlockText;
+  return blockText;
 }
 
 type PaperLayout = {
@@ -2252,9 +2200,6 @@ async function emitTodoChildrenAsCommentTree(
   const children = await parentRem.getChildrenRem();
   const lead = leadingSpacesForTodoCommentDepth(depth);
   for (const child of children) {
-    if (await isTodoHeadingMetadataChild(plugin, child)) {
-      continue;
-    }
     if (context.skipRemSubtreeIds?.has(child._id)) {
       continue;
     }
@@ -3097,13 +3042,13 @@ async function getRemBodyText(
   const plainText = await richTextToString(plugin, labelled ?? rem.text, options);
 
   // Only treat content as raw code when the code-only extraction matches
-  // the full text extraction (modulo known metadata label lines). This avoids
-  // dropping inline LaTeX/citation fragments in normal prose rems.
+  // the full text extraction. This avoids dropping inline LaTeX/citation
+  // fragments in normal prose rems.
   const normalizeForCodeComparison = (value: string): string =>
     value
       .split('\n')
       .map((line) => line.trim())
-      .filter((line) => line.length > 0 && !isCodeMetadataArtifactLine(line))
+      .filter((line) => line.length > 0)
       .join('\n');
 
   // `plainText` went through the citation passes and `codeText` did not (code stays verbatim), so
@@ -3283,21 +3228,19 @@ async function getMediaCodeBlocksFromImmediateChildren(
   const nonMediaChildren: Rem[] = [];
 
   for (const child of children) {
-    if (await isBookkeepingRem(child)) continue;
+    if (await isPropertyRow(plugin, child)) continue;
     // The ignore tag hides a media child like any other rem (and is listed in the Log).
     if (await isIgnoredRem(plugin, child, context)) continue;
     let found = false;
     const fromText = await richTextToString(plugin, child.text, { codeOnly: true });
-    const sanitizedFromText = fromText ? stripTrailingCodeMetadataArtifacts(fromText) : '';
-    if (sanitizedFromText && inferMediaTypeFromLatex(sanitizedFromText)) {
-      blocks.push(sanitizedFromText);
+    if (fromText && inferMediaTypeFromLatex(fromText)) {
+      blocks.push(fromText);
       found = true;
     }
 
     const fromBackText = await richTextToString(plugin, child.backText, { codeOnly: true });
-    const sanitizedFromBackText = fromBackText ? stripTrailingCodeMetadataArtifacts(fromBackText) : '';
-    if (sanitizedFromBackText && inferMediaTypeFromLatex(sanitizedFromBackText)) {
-      blocks.push(sanitizedFromBackText);
+    if (fromBackText && inferMediaTypeFromLatex(fromBackText)) {
+      blocks.push(fromBackText);
       found = true;
     }
 
@@ -3523,7 +3466,7 @@ async function serializeNode(
   }
 
   const hasImageToken = hasImageTokenInRichText(rem.text) || hasImageTokenInRichText(rem.backText);
-  if (hasImageToken) {
+  if (hasImageToken && !(await isPropertyRow(plugin, rem))) {
     const { blocks: mediaBlocks, nonMediaChildren } = await getMediaCodeBlocksFromImmediateChildren(
       plugin,
       rem,
@@ -3685,9 +3628,6 @@ async function serializeNode(
     const nextSubsectionTitle =
       headingLevel === 1 ? undefined : headingLevel === 2 ? title : currentSubsectionTitle;
     for (const child of children) {
-      if (isTodo && (await isTodoHeadingMetadataChild(plugin, child))) {
-        continue;
-      }
       try {
         await serializeNode(
           plugin,
@@ -3736,6 +3676,7 @@ async function serializeNode(
         if (await shouldExportTodoAsComment(child, context)) {
           if (context.log) context.log.counts.todoComments += 1;
           output.push(await todoComment(plugin, child, context));
+          await reportDanglingReferences(plugin, child, context);
           await emitTodoChildrenAsCommentTree(plugin, child, output, context, 1);
           emittedAny = true;
         } else {
@@ -4022,20 +3963,21 @@ async function resolveZoteroDoi(plugin: RNPlugin, element: unknown): Promise<str
  * is not installed in this knowledge base: the slot VALUES are still on the item doc, but the host
  * cannot resolve the slot definitions, so `getPowerupProperty…` throws.
  *
- * A powerup property's value lives in the property rem's `backText`. Naming the slot is the hard
- * part: on the builds seen here the property rem's own `text` is EMPTY and `getTagRems()` returns
- * nothing, so neither the documented text-reference nor IE's tag-matching identifies it. What does
- * survive is where the value POINTS: Remzot references its deduped lookup docs, so a value whose
- * first reference sits under `Zotero/Authors` is the Authors slot, `Zotero/Publications` is
- * Publication, `Zotero/Dates` is Date. The rest are identified by shape — a value with no references
- * at all is the Title, and a reference to a link rem is the DOI or the Link(s), by what the link shows
- * and where it leads.
+ * A powerup property's value lives in the property rem's `backText`, and its `text` references the
+ * slot's definition. That name decides: a property this bibliography doesn't print is skipped, whatever
+ * its value looks like. On some builds (2026-09-17) the `text` was EMPTY and `getTagRems()` returned
+ * nothing, so a row without a name is told by where its value POINTS: Remzot references its deduped
+ * lookup docs, so a value whose first reference sits under `Zotero/Authors` is the Authors slot,
+ * `Zotero/Publications` is Publication, `Zotero/Dates` is Date. The rest are identified by shape — the
+ * longest value with no references is the Title, and a reference to a link rem is the DOI or the
+ * Link(s), by what the link shows and where it leads.
  */
 async function readZoteroSlotsByChildWalk(
   plugin: RNPlugin,
   itemDoc: Rem
 ): Promise<Map<string, unknown>> {
   const found = new Map<string, unknown>();
+  let unnamed: { text: string; value: unknown } = { text: '', value: undefined };
   let children: Rem[] = [];
   try {
     children = await itemDoc.getChildrenRem();
@@ -4050,8 +3992,10 @@ async function readZoteroSlotsByChildWalk(
 
     // 1. The documented layout: the property rem's own text references its slot definition.
     let field: keyof typeof ZOTERO_SLOTS | '' = '';
+    let named = false;
     for (const id of collectReferenceIds(child.text)) {
       const label = (await referencedRemName(plugin, id)).toLowerCase().replace(/\(s\)$/, '').trim();
+      named = named || label !== '';
       const matched = (Object.keys(ZOTERO_SLOT_LABELS) as Array<keyof typeof ZOTERO_SLOTS>).find(
         (key) => ZOTERO_SLOT_LABELS[key] === label
       );
@@ -4061,13 +4005,20 @@ async function readZoteroSlotsByChildWalk(
       }
     }
 
-    // 2. Otherwise classify by what the value points at.
+    // Any other name is another property, Remzot's (`Rating`) or another plugin's: `Priority: 50` was
+    // judged by its value below and became the title (2026-12-22).
+    if (named && !field) continue;
+
+    // 2. A row without a name is classified by what its value points at.
     if (!field) {
       const refs = collectReferenceIds(value);
       if (refs.length === 0) {
-        // Plain text: the Title, unless it is a DOI or URL written without a link rem.
+        // Plain text: a DOI or URL written without a link rem, else the Title or another plugin's
+        // setting (`50`, `Default`). The title is the longest of those.
         const plain = (await flattenZoteroSlotValue(plugin, value)).trim();
-        field = WEB_ADDRESS.test(plain) ? 'link' : doiIn(plain) ? 'doi' : 'title';
+        if (WEB_ADDRESS.test(plain)) field = 'link';
+        else if (doiIn(plain)) field = 'doi';
+        else if (plain.length > unnamed.text.length) unnamed = { text: plain, value };
       } else {
         const lookupDoc = await zoteroLookupDocNameFor(plugin, refs[0]);
         if (lookupDoc) {
@@ -4095,6 +4046,7 @@ async function readZoteroSlotsByChildWalk(
       found.set(ZOTERO_SLOT_LABELS[field], value);
     }
   }
+  if (unnamed.text && !found.has(ZOTERO_SLOT_LABELS.title)) found.set(ZOTERO_SLOT_LABELS.title, unnamed.value);
   return found;
 }
 
@@ -5469,21 +5421,21 @@ async function getOrCreateRem2TexRoot(
 const LOG_CODE_LANGUAGE = 'text';
 const LOG_REM_TITLE = 'Log';
 
-/** A titled rem under `parent` holding one code-block child (`Paper` → latex, `Log` → text). */
+/** A titled rem under `parent` holding one code-block child: the `Log`, or the citekey record. */
 async function createTitledCodeBlockRem(
   plugin: RNPlugin,
   parent: Rem,
   title: string,
   code: string,
   language: string,
-  options: { collapsed?: boolean } = {}
+  options: { collapsed?: boolean; position?: number } = {}
 ): Promise<void> {
   const titledRem = await plugin.rem.createRem();
   if (!titledRem) {
     throw new Error(`Failed to create the "${title}" rem.`);
   }
   await titledRem.setText([title]);
-  await titledRem.setParent(parent);
+  await titledRem.setParent(parent, options.position);
 
   const codeRem = await plugin.rem.createRem();
   if (!codeRem) {
@@ -5870,14 +5822,11 @@ export async function writeCitekeyRewriteRecord(
   );
   try {
     const folder = await getOrCreateRem2TexRoot(plugin, parent);
-    const record = await plugin.rem.createRem();
-    if (!record) return undefined;
-    await record.setText([title]);
-    await record.setParent(folder, (await folder.getChildrenRem()).length);
-    const code = await plugin.rem.createRem();
-    if (!code) return title;
-    await code.setParent(record);
-    await code.setText(await plugin.richText.code(payload, LOG_CODE_LANGUAGE).value());
+    // Collapsed like the Log: a real paper's record runs to hundreds of lines (2026-12-23).
+    await createTitledCodeBlockRem(plugin, folder, title, payload, LOG_CODE_LANGUAGE, {
+      collapsed: true,
+      position: (await folder.getChildrenRem()).length,
+    });
     return title;
   } catch {
     // The record is a safety net, not the feature: never fail an export because it could not be written.
