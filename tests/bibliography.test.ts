@@ -369,5 +369,76 @@ export async function run(): Promise<number> {
     kb5.captured.latex
   );
 
+  // ---------------------------------------------------------------- a DOI link whose text is not the DOI
+  // Remzot stores a DOI as a link to https://doi.org/<doi> and sets the link's text to the bare DOI, but
+  // RemNote can swap that text for the page's title. The entry then read `doi: <title>` (2026-12-22).
+  const kb6 = createFakeKb();
+  kb6.mk('z', ['Zotero'], null);
+  kb6.mk('items', ['Items'], 'z');
+  kb6.mk('cites', ['Works:'], null);
+  let links = 0;
+  const linkTo = (text: string, url?: string) => {
+    const link = kb6.mk(`link${links++}`, [text], null);
+    if (url) link.props.b = { URL: [url] };
+    return [ref(link._id)];
+  };
+  /** An item doc whose slots Remzot's powerup reads. */
+  const item = (key: string, slots: Record<string, any[]>) => {
+    kb6.mk(key, [key], 'items').props[ZOTERO_ITEM_POWERUP] = { title: [`On ${key}`], ...slots };
+    kb6.mk(`c-${key}`, [`\\cite{${key}}`], 'cites');
+  };
+  /** The same without Remzot: only property rems, their value in `backText`, named by `label` if given. */
+  const walkedItem = (key: string, properties: Array<[string, any[]]>) => {
+    kb6.mk(key, [key], 'items', { getPowerupPropertyAsRichText: async () => { throw new Error('Cannot find powerup'); } });
+    for (const [label, value] of [['', [`On ${key}`]] as [string, any[]], ...properties]) {
+      if (label && !kb6.rems[`slot-${label}`]) kb6.mk(`slot-${label}`, [label], null);
+      const id = `prop-${key}-${label || value.length}-${links++}`;
+      kb6.mk(id, label ? [ref(`slot-${label}`)] : [], key, { isPowerupProperty: async () => true }).backText = value;
+    }
+    kb6.mk(`c-${key}`, [`\\cite{${key}}`], 'cites');
+  };
+  const PAGE_TITLE = 'A Study of Examples: Methods and Results';
+
+  item('swapped2011', { doi: linkTo(PAGE_TITLE, 'https://doi.org/10.1000/swapped.2011') });
+  item('encoded2002', { doi: linkTo(PAGE_TITLE, 'http://dx.doi.org/10.1000/15-39%28200211%29234%3A1%3C1%3A%3AAID%3E3.0.CO%3B2-Q') });
+  item('usual2015', { doi: linkTo('10.1000/usual.2015', 'https://doi.org/10.1000/usual.2015') });
+  item('dotted2020', { doi: linkTo('10.1000.10/123', 'https://doi.org/10.1000.10/123') });
+  item('address2016', { doi: ['https://doi.org/10.1000/address.2016'] });
+  item('prefixed2017', { doi: ['doi: 10.1000/prefixed.2017'] });
+  item('elsewhere2018', { doi: linkTo(PAGE_TITLE, 'https://journal.example/7'), link: linkTo('example.org/paper 8', 'https://example.org/paper-8') });
+  item('onlyaddress2018', { doi: linkTo(PAGE_TITLE, 'https://journal.example/7') });
+  item('nonsense2019', { doi: ['n/a'] });
+  item('linkonly2014', { link: linkTo('doi.org/10.1000/linkonly.2014', 'https://doi.org/10.1000/linkonly.2014') });
+  walkedItem('walkedlabel2011', [['DOI', linkTo(PAGE_TITLE, 'https://doi.org/10.1000/walked.label')]]);
+  walkedItem('walkedshape2012', [
+    ['', linkTo(PAGE_TITLE, 'https://journal.example/12')],
+    ['', linkTo(PAGE_TITLE, 'https://doi.org/10.1000/walked.shape')],
+  ]);
+  walkedItem('walkedtext2010', [['', ['doi: 10.1000/walked.text']]]);
+  walkedItem('walkedaddress2009', [['', ['https://doi.org/10.1000/walked.address']]]);
+  walkedItem('walkedlink2013', [['', linkTo('doi.org/10.1000/walked.link', 'https://doi.org/10.1000/walked.link')]]);
+
+  await runSelectionToTexConversion(kb6.plugin, { selectedRemIds: ['cites'] });
+  const printed = (key: string) =>
+    kb6.captured.latex.split('\n').find((line) => line.includes(`"On ${key}"`))?.replace(/^\[\d+\] "On [^"]*"\.?/, '').trim();
+  const EXPECTED: Array<[string, string, string]> = [
+    ['the DOI comes from the address when the link shows a title', 'swapped2011', 'doi: 10.1000/swapped.2011.'],
+    ['…with the address decoded', 'encoded2002', 'doi: 10.1000/15-39(200211)234:1<1::AID>3.0.CO;2-Q.'],
+    ['a link that shows its DOI prints it, as always', 'usual2015', 'doi: 10.1000/usual.2015.'],
+    ['…whatever its registrant looks like', 'dotted2020', 'doi: 10.1000.10/123.'],
+    ['a DOI written as an address is reduced to the DOI', 'address2016', 'doi: 10.1000/address.2016.'],
+    ['…and so is one written after "doi:"', 'prefixed2017', 'doi: 10.1000/prefixed.2017.'],
+    ['a DOI link that leads elsewhere is no DOI: the item falls back to its link', 'elsewhere2018', 'url: https://example.org/paper-8.'],
+    ['…or, without one, to that address', 'onlyaddress2018', 'url: https://journal.example/7.'],
+    ['text that is no DOI is never printed as one', 'nonsense2019', ''],
+    ['an item with only a link keeps printing the link', 'linkonly2014', 'url: https://doi.org/10.1000/linkonly.2014.'],
+    ['without Remzot, by the name of the slot', 'walkedlabel2011', 'doi: 10.1000/walked.label.'],
+    ['without Remzot or slot names, by where the link leads', 'walkedshape2012', 'doi: 10.1000/walked.shape.'],
+    ['…or by its text, when it is no link at all', 'walkedtext2010', 'doi: 10.1000/walked.text.'],
+    ['…where an address written as plain text is a link', 'walkedaddress2009', 'url: https://doi.org/10.1000/walked.address.'],
+    ['…where a link that shows its address stays a link', 'walkedlink2013', 'url: https://doi.org/10.1000/walked.link.'],
+  ];
+  for (const [name, key, expected] of EXPECTED) t.equal(`DOI: ${name}`, printed(key) ?? '(no entry)', expected);
+
   return t.failures();
 }

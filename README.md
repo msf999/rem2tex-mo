@@ -72,7 +72,7 @@ its parent.
    sections between them.
 2. **Type `/rem2tex`** on the paper rem (or any child). A preview opens: pick how todos are handled,
    decide whether to write citekeys beside your Zotero pins, and press **Convert and export**.
-3. Copy the `Paper` code block into your `.tex` project — and read the `Log` if the toast asked you to.
+3. Copy the LaTeX code block into your `.tex` project — and read the `Log` if the toast asked you to.
 
 ## Commands
 
@@ -98,7 +98,7 @@ in the preview, **Convert exports the rem the preview showed**, even after you'v
 | --- | --- |
 | Heading rem | `\section`, `\subsection`, `\subsubsection`, `\paragraph`, `\subparagraph` — by **outline depth**, not by the H1/H2/H3 size |
 | Prose rem | an escaped paragraph: `% & _ # $ { } ^` are escaped, while anything you typed as LaTeX (`\textbf{…}`, `\"{o}`, `\verb\|…\|`, `$x^2$`, `\begin{equation}…\end{equation}`) passes through untouched — so does a `\begin{itemize}` or `\[` whose `\end` is in a later rem, so a list can be split across sibling rems. A `\` always starts a command, so write `\textbackslash{}` for a literal backslash |
-| Code block rem | verbatim, character for character — put tables, figures and anything fragile in one |
+| Code block rem | verbatim, character for character — put tables, figures and anything fragile in one. A pin or reference inside it is still filled in, as in prose |
 | Math element | `$…$`, or `$$…$$` when marked as block |
 | Image rem | only the `\begin{figure}` / `\begin{table}` code block you put underneath it; the image, its own caption text and any other children are dropped (the log says which), and with no such block you get a visible `REM2TEX WARNING` box |
 | Pin or reference into `Zotero / Items` | `\cite{<citekey>}` — the item doc's title is the key |
@@ -279,7 +279,8 @@ Each entry is read from the properties [Remzot](https://github.com/msf999/remzot
 doc — Title, Authors, Publication, Date, DOI and Link(s). Authors are stored as `Last, First` and
 printed as `First Last`; more than three of them truncate to `First author et al.`, exactly as
 biblatex does. An item with **no DOI falls back to its link**, printed as `url: …` — and it is the
-real address, not the shortened text Remnote shows on a link.
+real address, not the shortened text Remnote shows on a link. The DOI is read from its link's address
+too when the link shows something else, such as the page's title.
 
 > [!NOTE]
 > Remzot does not store **volume, issue, pages or ISSN**, so those parts of a full biblatex entry can

@@ -860,6 +860,21 @@ function isCodeTextElement(entry: Record<string, unknown>): boolean {
   return entry.code === true || typeof entry.language === 'string';
 }
 
+/**
+ * A code block made in RemNote's EDITOR. RemNote marks the REM as code and keeps its text ordinary, so
+ * there is no code element to find; a block written by `richText.code()` is the reverse, a code element
+ * in a rem that is not marked (both measured live, 2026-12-22). Until then only the second kind was
+ * recognised: a block typed by hand was escaped like prose, and one starting with a `%` line was
+ * commented out whole.
+ */
+async function isEditorCodeBlock(rem: Rem): Promise<boolean> {
+  try {
+    return await rem.isCode();
+  } catch {
+    return false;
+  }
+}
+
 /** Text of a reference that is RemNote bookkeeping (powerup slot names), never author content. */
 function isBookkeepingReferenceText(text: string): boolean {
   return isFormattingMetadataLabel(text) || text.trim() === 'Status';
@@ -1575,6 +1590,36 @@ function normalizeCitationText(text: string): string {
   return dropped === remerged ? remerged : normalizeAdjacentCitations(dropped);
 }
 
+/**
+ * The text of an editor code block: exactly as typed, with any reference in it filled in as in prose.
+ * Only a paragraph that holds a reference goes through the citation passes (`\cite{` + reference + `}`
+ * needs them), so citations typed anywhere else in the block are never merged or dropped.
+ */
+async function editorCodeText(
+  plugin: RNPlugin,
+  richText: unknown,
+  options: FlattenOptions = {}
+): Promise<string> {
+  const elements: unknown[] = Array.isArray(richText) ? richText : [richText];
+  const seen = new Set<string>(options.selfRemId ? [options.selfRemId] : []);
+  const references: number[] = []; // where each reference's text starts
+  let text = '';
+  for (const element of elements) {
+    if (isRemReference(element)) references.push(text.length);
+    text += await flattenRichTextElement(plugin, element, options, seen);
+  }
+  let end = 0;
+  return text
+    .split(/(\n[^\S\n]*\n)/)
+    .map((part) => {
+      const start = end;
+      end += part.length;
+      return references.some((at) => at >= start && at < end) ? normalizeCitationText(part) : part;
+    })
+    .join('')
+    .trim();
+}
+
 export async function getRemTitle(
   plugin: RNPlugin,
   rem: Rem,
@@ -1607,8 +1652,14 @@ async function getBoundaryBlock(
       return;
     }
 
-    const codeLine = await richTextToString(plugin, rem.text, { codeOnly: true });
-    const codeBackLine = await richTextToString(plugin, rem.backText, { codeOnly: true });
+    // A block made in the editor is code from end to end; in any other rem only code elements are.
+    const isCode = await isEditorCodeBlock(rem);
+    const codeOf = (side: unknown): Promise<string> =>
+      isCode
+        ? editorCodeText(plugin, side, { hierarchyRemIds: context.hierarchyRemIds })
+        : richTextToString(plugin, side, { codeOnly: true });
+    const codeLine = await codeOf(rem.text);
+    const codeBackLine = await codeOf(rem.backText);
 
     if (codeLine) codeLines.push(codeLine);
     if (codeBackLine) codeLines.push(codeBackLine);
@@ -2123,11 +2174,10 @@ export async function toggleIgnoreTag(plugin: RNPlugin, rem: Rem): Promise<'adde
 }
 
 /**
- * A rem whose text begins with `%` (and is not a code block) is a LaTeX comment, exported like a
- * todo: verbatim, with its subtree as an indented comment tree. Decided from the raw rich text, so
+ * True when a rem's text begins with `%` and is not a code element. Decided from the raw rich text, so
  * it costs no lookups; a leading pin/reference means "not a comment".
  */
-function isCommentRem(rem: Rem): boolean {
+function startsWithPercent(rem: Rem): boolean {
   const elements: unknown[] = Array.isArray(rem.text) ? rem.text : [];
   for (const element of elements) {
     if (typeof element === 'string') {
@@ -2145,6 +2195,15 @@ function isCommentRem(rem: Rem): boolean {
     return false;
   }
   return false;
+}
+
+/**
+ * A rem whose text begins with `%` (and is not a code block) is a LaTeX comment, exported like a
+ * todo: verbatim, with its subtree as an indented comment tree. In a code block a `%` line is part of
+ * the LaTeX around it, so the block is exported as code.
+ */
+async function isCommentRem(rem: Rem): Promise<boolean> {
+  return startsWithPercent(rem) && !(await isEditorCodeBlock(rem));
 }
 
 /**
@@ -2219,7 +2278,8 @@ async function emitTodoChildrenAsCommentTree(
       } else {
         await noteSkippedTodo(plugin, child, context);
       }
-    } else if (!childIsHeading && isCommentRem(child)) {
+    } else if (!childIsHeading && startsWithPercent(child)) {
+      // Everything in here is a comment already, so a code block starting with `%` keeps its lines too.
       if (context.log) context.log.counts.commentRems += 1;
       emitIndentedCommentBlock(output, await commentRemLines(plugin, child, context), depth);
       await reportDanglingReferences(plugin, child, context);
@@ -2993,12 +3053,15 @@ async function substituteLabelPins(
         quotes: [headingSubject(target)],
       });
     } else if (alone) {
+      const targetCode = (await isEditorCodeBlock(target))
+        ? ownLatexText(target.text)
+        : await richTextToString(plugin, target.text, { codeOnly: true });
       context.log.warn({
         reason: `A pin inside \\${group.command}{…} points at a rem with no \\label, so the reference was left empty and the PDF will print “??”.`,
         subject,
         path,
         quotesLabel: 'it points at',
-        quotes: [crossRefSubject(target, await richTextToString(plugin, target.text, { codeOnly: true }))],
+        quotes: [crossRefSubject(target, targetCode)],
       });
     } else {
       context.log.warn({
@@ -3019,14 +3082,19 @@ async function getRemBodyText(
   rem: Rem,
   context: Rem2TexConversionContext
 ): Promise<{ text: string; fromCodeBlock: boolean }> {
-  const codeText = await richTextToString(plugin, rem.text, { codeOnly: true });
   const labelled = await substituteLabelPins(plugin, rem, context);
-  const plainText = await richTextToString(plugin, labelled ?? rem.text, {
+  const options: FlattenOptions = {
     hierarchyRemIds: context.hierarchyRemIds,
     log: context.log,
     citationItemDocs: context.citationItemDocs,
     selfRemId: rem._id,
-  });
+  };
+  if (await isEditorCodeBlock(rem)) {
+    return { text: await editorCodeText(plugin, labelled ?? rem.text, options), fromCodeBlock: true };
+  }
+
+  const codeText = await richTextToString(plugin, rem.text, { codeOnly: true });
+  const plainText = await richTextToString(plugin, labelled ?? rem.text, options);
 
   // Only treat content as raw code when the code-only extraction matches
   // the full text extraction (modulo known metadata label lines). This avoids
@@ -3233,13 +3301,15 @@ async function getMediaCodeBlocksFromImmediateChildren(
       found = true;
     }
 
-    // A figure/table environment pasted as plain text (no code block) still counts as media.
+    // A block made in the editor has no code element. A figure/table environment pasted as plain text
+    // (no code block at all) still counts as media too.
     if (!found) {
-      const plain = await richTextToString(plugin, child.text, { hierarchyRemIds });
+      const read = (await isEditorCodeBlock(child)) ? editorCodeText : richTextToString;
+      const plain = await read(plugin, child.text, { hierarchyRemIds });
       if (plain && inferMediaTypeFromLatex(plain)) {
-        // A pin inside a reference in a plain-text figure is filled in exactly as in prose.
+        // A pin inside a reference in such a figure is filled in exactly as in prose.
         const labelled = context.crossRefs ? await substituteLabelPins(plugin, child, context) : undefined;
-        blocks.push(labelled ? await richTextToString(plugin, labelled, { hierarchyRemIds }) : plain);
+        blocks.push(labelled ? await read(plugin, labelled, { hierarchyRemIds }) : plain);
         found = true;
       }
     }
@@ -3534,7 +3604,7 @@ async function serializeNode(
 
   // A `%` rem is a LaTeX comment: emitted verbatim in outline order with its subtree as a comment
   // tree, exactly like a todo — in every todo mode, because the author wrote the `%` themselves.
-  if (!isHeading && isCommentRem(rem)) {
+  if (!isHeading && (await isCommentRem(rem))) {
     if (context.log) context.log.counts.commentRems += 1;
     output.push(await commentRemLines(plugin, rem, context));
     await reportDanglingReferences(plugin, rem, context);
@@ -3574,7 +3644,7 @@ async function serializeNode(
     if (title) {
       // Counted only when a sectioning command is actually emitted, so the Log matches the paper.
       if (context.log) context.log.counts.headings += 1;
-      const typed = fromCodeBlock ? undefined : typedSectioningCommand(title);
+      const typed = typedSectioningCommand(title);
       // Where the sectioning line lands, so a label generated for this heading can follow it later.
       const lineIndex = output.length;
       if (typed) {
@@ -3673,7 +3743,7 @@ async function serializeNode(
         }
         continue;
       }
-      const childIsComment = !childIsHeading && isCommentRem(child);
+      const childIsComment = !childIsHeading && (await isCommentRem(child));
       if (!childIsComment && output.length > 0 && output[output.length - 1] !== '') {
         output.push('');
       }
@@ -3882,8 +3952,24 @@ async function zoteroLookupDocNameFor(plugin: RNPlugin, remId: string): Promise<
   }
 }
 
-/** A bare DOI, as Remzot stores it in the DOI link rem's display text. */
-const DOI_PATTERN = /^10\.\d{4,9}\//;
+/** A bare DOI and nothing else, as Remzot stores it in the DOI link rem's display text. */
+const BARE_DOI = /^10\.[\d.]+\/\S+$/;
+/** A doi.org address and nothing else, with or without its scheme. */
+const DOI_ADDRESS = /^(?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\/(10\.[\d.]+\/[^\s?#]+)(?:[?#]\S*)?$/i;
+const WEB_ADDRESS = /^https?:\/\//i;
+
+/** The DOI `text` spells out — bare, after `doi:`, or as a doi.org address — or '' when it is something else. */
+function doiIn(text: string): string {
+  const written = text.trim().replace(/^doi:\s*/i, '');
+  if (BARE_DOI.test(written)) return written;
+  const inAddress = DOI_ADDRESS.exec(written)?.[1] ?? '';
+  try {
+    return decodeURIComponent(inAddress);
+  } catch {
+    return inAddress; // a stray `%` that encodes nothing
+  }
+}
+
 /** The built-in Link powerup (`b`) and the slot holding a link rem's real address. */
 const LINK_POWERUP = 'b';
 const LINK_URL_SLOT = 'URL';
@@ -3916,6 +4002,22 @@ async function resolveZoteroLinkUrl(plugin: RNPlugin, element: unknown): Promise
 }
 
 /**
+ * The DOI in Remzot's DOI slot, or '' when the slot holds none. Its value is a reference to a link rem
+ * for `https://doi.org/<doi>` whose visible text is the bare DOI — but that text can change (one work
+ * showed the article's title, and its entry read `doi: <title>`, 2026-12-22), and an address shown as
+ * text is prettified. So only a bare DOI is taken from the text; otherwise the link's address says.
+ */
+async function resolveZoteroDoi(plugin: RNPlugin, element: unknown): Promise<string> {
+  const shown = (await flattenZoteroSlotValue(plugin, element)).trim();
+  if (BARE_DOI.test(shown)) return shown;
+  for (const id of collectReferenceIds(element)) {
+    const doi = doiIn(await linkRemUrl(plugin, id));
+    if (doi) return doi;
+  }
+  return doiIn(shown);
+}
+
+/**
  * Fallback read path, for when the powerup route reads nothing — which is the norm whenever Remzot
  * is not installed in this knowledge base: the slot VALUES are still on the item doc, but the host
  * cannot resolve the slot definitions, so `getPowerupProperty…` throws.
@@ -3925,8 +4027,9 @@ async function resolveZoteroLinkUrl(plugin: RNPlugin, element: unknown): Promise
  * nothing, so neither the documented text-reference nor IE's tag-matching identifies it. What does
  * survive is where the value POINTS: Remzot references its deduped lookup docs, so a value whose
  * first reference sits under `Zotero/Authors` is the Authors slot, `Zotero/Publications` is
- * Publication, `Zotero/Dates` is Date. The remaining two are identified by shape — a value with no
- * references at all is the Title, and a reference whose text is a bare DOI is the DOI.
+ * Publication, `Zotero/Dates` is Date. The rest are identified by shape — a value with no references
+ * at all is the Title, and a reference to a link rem is the DOI or the Link(s), by what the link shows
+ * and where it leads.
  */
 async function readZoteroSlotsByChildWalk(
   plugin: RNPlugin,
@@ -3964,7 +4067,7 @@ async function readZoteroSlotsByChildWalk(
       if (refs.length === 0) {
         // Plain text: the Title, unless it is a DOI or URL written without a link rem.
         const plain = (await flattenZoteroSlotValue(plugin, value)).trim();
-        field = DOI_PATTERN.test(plain) ? 'doi' : /^https?:\/\//i.test(plain) ? 'link' : 'title';
+        field = WEB_ADDRESS.test(plain) ? 'link' : doiIn(plain) ? 'doi' : 'title';
       } else {
         const lookupDoc = await zoteroLookupDocNameFor(plugin, refs[0]);
         if (lookupDoc) {
@@ -3975,10 +4078,15 @@ async function readZoteroSlotsByChildWalk(
         } else {
           // Not under a lookup doc, so a link rem: DOI or Link(s). Remzot overrides the DOI rem's
           // text to the BARE DOI, which is what tells the two apart; a link is only a link when it
-          // really carries an address.
-          const refText = (await referencedRemName(plugin, refs[0])).trim();
-          if (DOI_PATTERN.test(refText)) field = 'doi';
-          else if (await linkRemUrl(plugin, refs[0])) field = 'link';
+          // really carries an address. One that leads to doi.org without showing its address is the
+          // DOI too, with that text changed since.
+          const shown = (await referencedRemName(plugin, refs[0])).trim();
+          if (BARE_DOI.test(shown)) {
+            field = 'doi';
+          } else {
+            const url = await linkRemUrl(plugin, refs[0]);
+            if (url) field = doiIn(url) && !/doi\.org\//i.test(shown) ? 'doi' : 'link';
+          }
         }
       }
     }
@@ -4041,14 +4149,22 @@ async function readZoteroItemMetadata(
       .filter((part) => part.length > 0);
   }
 
+  const doi = await resolveZoteroDoi(plugin, doiRich);
+  let link = await resolveZoteroLinkUrl(plugin, linkRich);
+  if (!doi && !link) {
+    // An address in the DOI slot that is no DOI is still the only way to the work.
+    const address = await resolveZoteroLinkUrl(plugin, doiRich);
+    if (WEB_ADDRESS.test(address)) link = address;
+  }
+
   return {
     citekey,
     title: (await flattenZoteroSlotValue(plugin, titleRich)).trim(),
     authors: await splitZoteroAuthors(plugin, authorsRich),
     publication: (await flattenZoteroSlotValue(plugin, publicationRich)).trim(),
     dateParts,
-    doi: (await flattenZoteroSlotValue(plugin, doiRich)).trim(),
-    link: await resolveZoteroLinkUrl(plugin, linkRich),
+    doi,
+    link,
     itemDocFound: true,
   };
 }
@@ -5594,8 +5710,10 @@ export async function planCitekeyRewrite(
     // An image rem's own text is never exported and its children are figure/table code blocks.
     if (hasImageTokenInRichText(rem.text) || hasImageTokenInRichText(rem.backText)) return;
 
+    // A code block's text is the author's LaTeX and is never rewritten: `rewriteRichTextWithCitekeys`
+    // refuses a code element, and a block made in the editor has none to refuse.
     const text = rem.text;
-    if (Array.isArray(text) && text.length > 0) {
+    if (Array.isArray(text) && text.some(isRemReference) && !(await isEditorCodeBlock(rem))) {
       const targets = new Map<string, Rem2TexCiteTarget | undefined>();
       for (const element of text) {
         const entry = (element ?? {}) as Record<string, unknown>;
@@ -5608,7 +5726,7 @@ export async function planCitekeyRewrite(
         return entry.i === 'q' && entry.pin === true && typeof entry._id === 'string' && !!targets.get(entry._id);
       });
       const pinsRenderAsText =
-        hasCitePin && (isCommentRem(rem) || ((await rem.isTodo()) && (await rem.getFontSize()) === undefined));
+        hasCitePin && (startsWithPercent(rem) || ((await rem.isTodo()) && (await rem.getFontSize()) === undefined));
       const after = rewriteRichTextWithCitekeys(text, (id) => targets.get(id), { pinsRenderAsText });
       if (after) {
         const keyOf = (id: string) => targets.get(id)?.key;

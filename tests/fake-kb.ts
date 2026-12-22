@@ -41,6 +41,8 @@ export function createFakeKb() {
       getTodoStatus: async () => undefined,
       getFontSize: async () => undefined,
       hasPowerup: async (code: string) => r.powerups.includes(code),
+      /** RemNote's flag for a code block made in its editor: the built-in Code powerup on the rem. */
+      isCode: async () => r.powerups.includes('cd'),
       getPowerupProperty: async (code: string, slot: string) =>
         (r.props[code]?.[slot] ?? []).map((el: any) => (typeof el === 'string' ? el : el.text ?? '')).join(''),
       getPowerupPropertyAsRichText: async (code: string, slot: string) => r.props[code]?.[slot] ?? [],
@@ -149,6 +151,11 @@ export const ZOTERO_ITEM_POWERUP = 'zotero-item';
 export const todo = { isTodo: async () => true, getTodoStatus: async () => 'Unfinished' };
 /** Extra props that make a fake rem an H1 heading. */
 export const heading = { getFontSize: async () => 'H1' };
+/**
+ * Extra props that make a fake rem a code block made in RemNote's EDITOR: its text is ordinary text and
+ * only the rem says it is code. `code()` above is the other kind, the one `richText.code()` writes.
+ */
+export const editorCode = { isCode: async () => true };
 
 /** Collects PASS/FAIL lines for one suite and counts failures. */
 export function suite(title: string) {
